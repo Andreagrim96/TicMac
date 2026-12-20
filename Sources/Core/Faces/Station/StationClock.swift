@@ -49,14 +49,15 @@ struct StationClockLine: Equatable {
         width = x
     }
 
-    /// The time as the board shows it. Without seconds the colon blinks: lit on even seconds.
-    init(reading: ClockReading, showSeconds: Bool) {
+    /// The time as the board shows it. Without seconds the colon blinks, lit on even seconds,
+    /// unless `colonBlinks` is false: then it stays lit.
+    init(reading: ClockReading, showSeconds: Bool, colonBlinks: Bool) {
         self.init(
             hour: reading.hourText.trimmingCharacters(in: .whitespaces),
             minute: reading.minuteText,
             second: showSeconds ? reading.secondText : nil,
             meridiem: reading.meridiem,
-            colonLit: showSeconds || reading.second % 2 == 0
+            colonLit: showSeconds || !colonBlinks || reading.second % 2 == 0
         )
     }
 

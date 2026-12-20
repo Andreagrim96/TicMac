@@ -6,63 +6,81 @@ import SwiftUI
 ///
 /// Rendering is split so that each tick redraws as little as possible: a static backdrop (modules
 /// and unlit LEDs), a header redrawn once a day, one view per train row redrawn when its train
-/// changes, and one view per clock character.
+/// changes, and one view per clock character. The board (everything but the clock) only changes on
+/// minute boundaries, the clock up to every second: `ClockFaceHostView` draws them as separate layers.
 struct StationBoardFace: View {
     let date: Date
     let settings: ClockSettings
+    var part = ClockFacePart.whole
 
     @Environment(\.ticMacIsThumbnail) private var isThumbnail
+    @Environment(\.ticMacEnergySaving) private var energySaving
     @Environment(\.displayScale) private var displayScale
 
-    /// Every second: without seconds the clock's colon blinks.
-    static func updateInterval(for settings: ClockSettings) -> TimeInterval { 1 }
+    /// Every second, for the seconds or the blinking colon. Saving energy without seconds, the
+    /// colon stays lit and the clock only changes once a minute.
+    static func updateInterval(for settings: ClockSettings, energySaving: Bool) -> TimeInterval {
+        settings.showSeconds || !energySaving ? 1 : 60
+    }
 
     var body: some View {
         GeometryReader { proxy in
-            board(StationLayout(
+            let layout = StationLayout(
                 size: proxy.size,
                 showSeconds: settings.showSeconds,
                 use24Hour: settings.use24Hour,
                 isThumbnail: isThumbnail,
                 displayScale: displayScale
-            ))
+            )
+            ZStack(alignment: .topLeading) {
+                if part != .clock { board(layout) }
+                if part != .board { clock(layout) }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
         }
     }
 
+    /// Everything but the clock. Trains leave on whole minutes, so it is the same at every second
+    /// of a minute.
+    @ViewBuilder
     private func board(_ layout: StationLayout) -> some View {
         let trains = StationTimetable.departures(
             after: date, count: layout.rowTops.count, keepsLateTrains: layout.showsDelays
         )
         let rows = Array(zip(layout.rowTops, trains))
+        StationLED.housing
+        StationBackdrop(layout: layout)
+            .equatable()
+        StationHeader(layout: layout, day: settings.showDate ? Calendar.current.startOfDay(for: date) : nil)
+            .equatable()
+        ForEach(rows.indices, id: \.self) { index in
+            StationRowView(
+                departure: rows[index].1,
+                layout: layout,
+                use24Hour: settings.use24Hour,
+                refreshDelay: Double(index) * 0.06
+            )
+            .equatable()
+            .offset(x: layout.boardX, y: rows[index].0)
+        }
+        StationFooter(layout: layout)
+            .equatable()
+    }
+
+    /// The clock module's LEDs, which move with the time's width, and the time.
+    @ViewBuilder
+    private func clock(_ layout: StationLayout) -> some View {
         let line = StationClockLine(
             reading: ClockReading(date: date, use24Hour: settings.use24Hour),
-            showSeconds: settings.showSeconds
+            showSeconds: settings.showSeconds,
+            colonBlinks: !energySaving
         )
         let grid = StationClockGrid(panel: layout.clockPanel, pitch: layout.clockPitch, lineWidth: line.width)
-        return ZStack(alignment: .topLeading) {
-            StationLED.housing
-            StationBackdrop(layout: layout)
-                .equatable()
-            if !isThumbnail {
-                StationClockBackdrop(grid: grid)
-                    .equatable()
-            }
-            StationHeader(layout: layout, day: settings.showDate ? Calendar.current.startOfDay(for: date) : nil)
-                .equatable()
-            ForEach(rows.indices, id: \.self) { index in
-                StationRowView(
-                    departure: rows[index].1,
-                    layout: layout,
-                    use24Hour: settings.use24Hour,
-                    refreshDelay: Double(index) * 0.06
-                )
-                .equatable()
-                .offset(x: layout.boardX, y: rows[index].0)
-            }
-            StationClockView(line: line, grid: grid)
-            StationFooter(layout: layout)
+        if !isThumbnail {
+            StationClockBackdrop(grid: grid)
                 .equatable()
         }
+        StationClockView(line: line, grid: grid)
     }
 }
 

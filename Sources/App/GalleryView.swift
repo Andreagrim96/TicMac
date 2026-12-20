@@ -30,17 +30,36 @@ struct GalleryView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(model.settings.face.displayName)
-                .font(.title2.weight(.semibold))
+            HStack(alignment: .firstTextBaseline) {
+                Text(model.settings.face.displayName)
+                    .font(.title2.weight(.semibold))
+                Spacer(minLength: 12)
+                EnergySavingNote()
+            }
             Text(model.settings.face.subtitle)
                 .foregroundStyle(.secondary)
         }
     }
 }
 
-/// The selected face at the size of the screen the window is on, scaled down: what the wallpaper shows.
-/// It is centred on a stage as wide as the column, so that whatever the window's proportions the
-/// edges line up with the header and the catalog.
+/// While macOS saves energy (Low Power Mode, a hot Mac) the faces animate less: says so, on the
+/// line of the face's name, without moving anything else.
+private struct EnergySavingNote: View {
+    @ObservedObject private var energySaving = EnergySaving.shared
+
+    var body: some View {
+        if energySaving.isActive {
+            Label("Risparmio energetico attivo: animazioni ridotte", systemImage: "leaf.fill")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+/// The selected face, live, at the size of the screen the window is on, scaled down: what the
+/// wallpaper shows. It is centred on a stage as wide as the column, so that whatever the window's
+/// proportions the edges line up with the header and the catalog.
 private struct LivePreview: View {
     let settings: ClockSettings
 
@@ -59,7 +78,7 @@ private struct LivePreview: View {
     }
 }
 
-/// Every face as a card with a live miniature. Scrolls sideways once there are more faces than fit.
+/// Every face as a card with a still miniature. Scrolls sideways once there are more faces than fit.
 private struct FaceCatalog: View {
     @ObservedObject var model: AppModel
 
@@ -99,8 +118,7 @@ private struct FaceCard: View {
     var body: some View {
         Button(action: select) {
             VStack(alignment: .leading, spacing: 8) {
-                FacePreview(settings: faceSettings, referenceSize: Self.referenceSize)
-                    .frame(width: Self.previewSize.width, height: Self.previewSize.height)
+                FaceThumbnail(settings: faceSettings, referenceSize: Self.referenceSize, size: Self.previewSize)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .padding(Self.ringInset)
                     .overlay {
@@ -136,9 +154,12 @@ private struct FaceCard: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
+    /// The options as this face shows them. The theme only applies to Retrò: changing it leaves the
+    /// other cards' images alone.
     private var faceSettings: ClockSettings {
         var settings = settings
         settings.face = face
+        if face != .retro { settings.retroTheme = ClockSettings.default.retroTheme }
         return settings
     }
 

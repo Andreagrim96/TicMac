@@ -37,6 +37,7 @@ struct AirportBoardFace: View {
                 glyphs: layout.row.glyphs(for: departures[index]),
                 lamp: departures[index].lamp,
                 geometry: layout.row,
+                ripple: layout.ripple,
                 index: index
             )
             .equatable()
@@ -45,7 +46,8 @@ struct AirportBoardFace: View {
         if settings.showDate {
             AirportDateFlaps(
                 glyphs: AirportGlyphs.split(ClockText.shortDate(date), count: AirportLayout.dateUnits, alignRight: true),
-                geometry: layout.row
+                geometry: layout.row,
+                ripple: layout.ripple
             )
             .equatable()
             .offset(x: layout.dateX, y: layout.headerTop + (layout.headerHeight - layout.unit) / 2)

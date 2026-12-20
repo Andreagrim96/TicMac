@@ -38,12 +38,16 @@ final class WallpaperController: NSObject {
     /// How often the state is read again while a window is paused, in case a notification that
     /// should have resumed it was missed.
     private static let recheckInterval: TimeInterval = 30
+    /// How late the periodic re-check may run, so macOS can group it with other wake-ups.
+    private static let recheckTolerance: TimeInterval = 5
 
     private unowned let model: AppModel
     private var wallpapers: [CGDirectDisplayID: Wallpaper] = [:]
     private var policy = WallpaperPausePolicy()
     private var settingsSubscription: AnyCancellable?
     private var recheckTimer: Timer?
+    /// The re-check a moment after the last system event; a burst of events schedules only one.
+    private var delayedRecheck: Task<Void, Never>?
 
     init(model: AppModel) {
         self.model = model
@@ -57,30 +61,7 @@ final class WallpaperController: NSObject {
             self, selector: #selector(occlusionChanged(_:)),
             name: NSWindow.didChangeOcclusionStateNotification, object: nil
         )
-        // Workspace notifications are only posted on NSWorkspace's own notification center.
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
-        let workspaceEvents = [
-            NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
-            NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification,
-            NSWorkspace.didWakeNotification,
-        ]
-        for name in workspaceEvents {
-            workspaceCenter.addObserver(self, selector: #selector(visibilityMayHaveChanged), name: name, object: nil)
-        }
-        // Posted to every app by loginwindow and the screen saver; only observed here. Delivered at
-        // once even while TicMac is in the background, which is almost always.
-        let distributedEvents: [(String, Selector)] = [
-            ("com.apple.screenIsLocked", #selector(screenDidLock)),
-            ("com.apple.screenIsUnlocked", #selector(screenDidUnlock)),
-            ("com.apple.screensaver.didstart", #selector(screenSaverDidStart)),
-            ("com.apple.screensaver.didstop", #selector(screenSaverDidStop)),
-        ]
-        for (name, selector) in distributedEvents {
-            DistributedNotificationCenter.default().addObserver(
-                self, selector: selector, name: Notification.Name(name), object: nil,
-                suspensionBehavior: .deliverImmediately
-            )
-        }
+        WallpaperPausePolicy.observeSystemEvents(self, selector: #selector(systemEvent(_:)))
         settingsSubscription = model.$settings.dropFirst().sink { [weak self] settings in
             self?.show(settings)
         }
@@ -169,32 +150,15 @@ final class WallpaperController: NSObject {
         recheck()
     }
 
-    @objc private func screenDidLock() {
-        policy.screenLocked = true
-        visibilityMayHaveChanged()
-    }
-
-    @objc private func screenDidUnlock() {
-        policy.screenLocked = false
-        visibilityMayHaveChanged()
-    }
-
-    @objc private func screenSaverDidStart() {
-        policy.screenSaverRunning = true
-        visibilityMayHaveChanged()
-    }
-
-    @objc private func screenSaverDidStop() {
-        policy.screenSaverRunning = false
-        visibilityMayHaveChanged()
-    }
-
-    /// Checks now and once more a moment later, in case the state the system reports lags behind
-    /// its notification.
-    @objc private func visibilityMayHaveChanged() {
+    /// Checks now and once more a moment after the last of a burst of events, in case the state
+    /// the system reports lags behind its notifications.
+    @objc private func systemEvent(_ notification: Notification) {
+        policy.note(notification)
         updatePause()
-        Task { [weak self] in
+        delayedRecheck?.cancel()
+        delayedRecheck = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
             self?.recheck()
         }
     }
@@ -228,6 +192,7 @@ final class WallpaperController: NSObject {
                 timeInterval: Self.recheckInterval, target: self, selector: #selector(recheck),
                 userInfo: nil, repeats: true
             )
+            timer.tolerance = Self.recheckTolerance
             RunLoop.main.add(timer, forMode: .common)
             recheckTimer = timer
         } else if !anyPaused {
@@ -262,8 +227,8 @@ struct WallpaperSystemState {
     }
 }
 
-/// Decides when a wallpaper window pauses: whenever nobody can see it. It holds no system state of
-/// its own, so tests can drive it with made-up signals.
+/// Decides when a wallpaper window, or the gallery's live preview, pauses: whenever nobody can see
+/// it. It holds no system state of its own, so tests can drive it with made-up signals.
 ///
 /// Occlusion, display sleep, the session and the lock are read from the system at every check.
 /// The lock and the screen saver also come from their notifications, which can arrive before the
@@ -274,6 +239,45 @@ struct WallpaperPausePolicy {
     var screenLocked = false
     /// Set by com.apple.screensaver.didstart, cleared by com.apple.screensaver.didstop.
     var screenSaverRunning = false
+
+    private static let screenIsLocked = Notification.Name("com.apple.screenIsLocked")
+    private static let screenIsUnlocked = Notification.Name("com.apple.screenIsUnlocked")
+    private static let screenSaverDidStart = Notification.Name("com.apple.screensaver.didstart")
+    private static let screenSaverDidStop = Notification.Name("com.apple.screensaver.didstop")
+
+    /// Sends `selector` to `observer` after every system event that can show or hide a window:
+    /// displays sleeping or waking, the session switching, the screen locking or unlocking, the
+    /// screen saver starting or stopping. The observer passes each notification to `note(_:)`.
+    @MainActor
+    static func observeSystemEvents(_ observer: Any, selector: Selector) {
+        // Workspace notifications are only posted on NSWorkspace's own notification center.
+        let workspaceEvents = [
+            NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification,
+            NSWorkspace.didWakeNotification,
+        ]
+        for name in workspaceEvents {
+            NSWorkspace.shared.notificationCenter.addObserver(observer, selector: selector, name: name, object: nil)
+        }
+        // Posted to every app by loginwindow and the screen saver; only observed here. Delivered at
+        // once even while TicMac is in the background, which is almost always.
+        for name in [screenIsLocked, screenIsUnlocked, screenSaverDidStart, screenSaverDidStop] {
+            DistributedNotificationCenter.default().addObserver(
+                observer, selector: selector, name: name, object: nil, suspensionBehavior: .deliverImmediately
+            )
+        }
+    }
+
+    /// Takes in what a lock or screen saver notification announces; other notifications change nothing.
+    mutating func note(_ notification: Notification) {
+        switch notification.name {
+        case Self.screenIsLocked: screenLocked = true
+        case Self.screenIsUnlocked: screenLocked = false
+        case Self.screenSaverDidStart: screenSaverRunning = true
+        case Self.screenSaverDidStop: screenSaverRunning = false
+        default: break
+        }
+    }
 
     func reasons(display: CGDirectDisplayID, isOccluded: Bool, system: WallpaperSystemState) -> [WallpaperPauseReason] {
         var reasons: [WallpaperPauseReason] = []

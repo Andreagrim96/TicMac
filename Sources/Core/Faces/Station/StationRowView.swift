@@ -12,6 +12,7 @@ struct StationRowView: View, Equatable {
     let refreshDelay: Double
 
     @Environment(\.ticMacAnimationsEnabled) private var animationsEnabled
+    @Environment(\.ticMacEnergySaving) private var energySaving
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var refresh: Refresh?
 
@@ -40,12 +41,12 @@ struct StationRowView: View, Equatable {
         }
         .frame(width: layout.boardWidth, height: layout.rowHeight)
         .onChange(of: departure) { old, new in
-            guard old.id != new.id, animationsEnabled, !reduceMotion else { return }
+            guard old.id != new.id, scrolls else { return }
             refresh = Refresh(outgoing: Self.dots(for: old, layout: layout, use24Hour: use24Hour), start: Date())
         }
-        .onChange(of: animationsEnabled) { _, enabled in
-            // Turned off mid-scroll (the face was paused): the row shows its train at once.
-            if !enabled { refresh = nil }
+        .onChange(of: scrolls) { _, scrolls in
+            // Turned off mid-scroll (the face was paused, say): the row shows its train at once.
+            if !scrolls { refresh = nil }
         }
         .task(id: refresh?.start) {
             guard refresh != nil else { return }
@@ -57,6 +58,12 @@ struct StationRowView: View, Equatable {
                 // Cancelled by a newer refresh, which owns the state now.
             }
         }
+    }
+
+    /// Whether a new train scrolls in: not in snapshots, while paused, with Reduce Motion or while
+    /// saving energy, when it just replaces the old one.
+    private var scrolls: Bool {
+        animationsEnabled && !reduceMotion && !energySaving
     }
 
     private func leds(_ dots: [StationDot]) -> some View {

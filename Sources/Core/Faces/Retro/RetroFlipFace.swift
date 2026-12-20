@@ -3,12 +3,13 @@ import SwiftUI
 /// "Retrò": a minimalist flip clock inspired by mid-century mechanical flip clocks ("orologi a
 /// palette"). Two big dark cards (hours and minutes) exactly centred on the frame, side by side or,
 /// on portrait frames, stacked; an optional smaller seconds card; and the date in small spaced
-/// capitals below. A card flips once when its number changes.
+/// capitals below. A card flips once when its number changes, or, saving energy, changes at once.
 struct RetroFlipFace: View {
     let date: Date
     let settings: ClockSettings
 
     @Environment(\.ticMacIsThumbnail) private var isThumbnail
+    @Environment(\.ticMacEnergySaving) private var energySaving
 
     static func updateInterval(for settings: ClockSettings) -> TimeInterval {
         settings.showSeconds ? 1 : 60
@@ -21,6 +22,10 @@ struct RetroFlipFace: View {
             ZStack {
                 RetroBackdrop(palette: palette).equatable()
                 cards(layout: layout, palette: palette)
+                    // A big card's flip redraws a good part of the screen for half a second.
+                    .transformEnvironment(\.ticMacAnimationsEnabled) { enabled in
+                        if energySaving { enabled = false }
+                    }
                 if settings.showDate {
                     Text(ClockText.longDate(date))
                         .font(RetroTypeface.label(size: layout.dateFontSize))

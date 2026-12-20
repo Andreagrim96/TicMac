@@ -16,6 +16,10 @@ private struct TicMacIsPausedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct TicMacEnergySavingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 public extension EnvironmentValues {
     /// False in snapshots (ImageRenderer) and when motion should be avoided: faces must then draw
     /// the settled state with no flip or transition animation.
@@ -38,6 +42,15 @@ public extension EnvironmentValues {
         get { self[TicMacIsPausedKey.self] }
         set { self[TicMacIsPausedKey.self] = newValue }
     }
+
+    /// True while the Mac should save energy (see `EnergySaving`): faces then do the least work that
+    /// still shows the time changing (at most one short flip per changed unit, no ripple when they
+    /// appear, no decorative animation) and tick once a minute when they show no seconds. A live
+    /// `ClockFaceView` sets it; snapshots draw with false.
+    var ticMacEnergySaving: Bool {
+        get { self[TicMacEnergySavingKey.self] }
+        set { self[TicMacEnergySavingKey.self] = newValue }
+    }
 }
 
 // MARK: - Face dispatcher
@@ -46,6 +59,7 @@ public extension EnvironmentValues {
 /// It fills whatever frame it is given (full screen, thumbnail, any aspect ratio) and re-renders
 /// on wall-clock boundaries (every minute, or every second when the face asks for it), at once
 /// when the system's time zone or clock changes, and not at all while `ticMacIsPaused` is true.
+/// A live face follows `EnergySaving.shared` (`ticMacEnergySaving`).
 ///
 /// Every face is a View with `init(date: Date, settings: ClockSettings)` and a static
 /// `updateInterval(for:)`; faces are pure functions of (date, settings) plus their own private
@@ -59,6 +73,7 @@ public struct ClockFaceView: View {
 
     @Environment(\.ticMacIsPaused) private var isPaused
     @Environment(\.ticMacAnimationsEnabled) private var animationsEnabled
+    @ObservedObject private var energySaving = EnergySaving.shared
     /// Changed when the system's time zone or clock changes, so the face re-renders at once
     /// instead of at the next boundary.
     @State private var epoch = 0
@@ -88,6 +103,7 @@ public struct ClockFaceView: View {
                         }
                 }
                 .environment(\.ticMacAnimationsEnabled, animationsEnabled && !isPaused && !showsPausedTime)
+                .environment(\.ticMacEnergySaving, energySaving.isActive)
                 .onChange(of: isPaused) { _, paused in
                     if paused { showsPausedTime = true }
                 }
@@ -102,14 +118,14 @@ public struct ClockFaceView: View {
     private func face(at date: Date) -> some View {
         switch settings.face {
         case .airport: AirportBoardFace(date: date, settings: settings, part: part)
-        case .station: StationBoardFace(date: date, settings: settings)
+        case .station: StationBoardFace(date: date, settings: settings, part: part)
         case .retro: RetroFlipFace(date: date, settings: settings)
         }
     }
 
     /// A board part only changes on minute boundaries.
     private var tickInterval: TimeInterval {
-        part == .board ? 60 : Self.updateInterval(for: settings)
+        part == .board ? 60 : Self.updateInterval(for: settings, energySaving: energySaving.isActive)
     }
 
     /// Posted when the user or the network changes the time zone or the clock.
@@ -121,11 +137,12 @@ public struct ClockFaceView: View {
             .eraseToAnyPublisher()
     }
 
-    /// Seconds between re-renders for the given settings (1 or 60).
-    public static func updateInterval(for settings: ClockSettings) -> TimeInterval {
+    /// Seconds between re-renders for the given settings (1 or 60), when saving energy
+    /// (`ticMacEnergySaving`) or not.
+    public static func updateInterval(for settings: ClockSettings, energySaving: Bool = false) -> TimeInterval {
         switch settings.face {
         case .airport: return AirportBoardFace.updateInterval(for: settings)
-        case .station: return StationBoardFace.updateInterval(for: settings)
+        case .station: return StationBoardFace.updateInterval(for: settings, energySaving: energySaving)
         case .retro: return RetroFlipFace.updateInterval(for: settings)
         }
     }
@@ -140,8 +157,8 @@ enum ClockFacePart {
     /// The layers `face` is drawn in, bottom to top.
     static func layers(of face: ClockFaceID) -> [ClockFacePart] {
         switch face {
-        case .airport: return [.board, .clock]
-        case .station, .retro: return [.whole]
+        case .airport, .station: return [.board, .clock]
+        case .retro: return [.whole]
         }
     }
 }
@@ -185,7 +202,8 @@ public struct ClockTickSchedule: TimelineSchedule, Equatable {
 // MARK: - Snapshots
 
 /// Renders a face to PNG without any window (used by `TicMac --snapshot` and by the build to make
-/// the screen saver thumbnails). Must run on the main thread.
+/// the screen saver thumbnails), settled and as when no energy is being saved. Must run on the
+/// main thread.
 @MainActor
 public enum ClockSnapshot {
     public static func pngData(
@@ -198,6 +216,7 @@ public enum ClockSnapshot {
         let view = ClockFaceView(settings: settings, fixedDate: date)
             .frame(width: size.width, height: size.height)
             .environment(\.ticMacAnimationsEnabled, false)
+            .environment(\.ticMacEnergySaving, false)
             .environment(\.ticMacIsThumbnail, thumbnail)
         let renderer = ImageRenderer(content: view)
         renderer.scale = scale

@@ -8,8 +8,8 @@ import SwiftUI
 // Two layers:
 // - `SplitFlapFrame` draws ONE frame of a flip, as a pure function of `progress` (0…1). Use it for
 //   static drawing and for deterministic snapshots of mid-flip frames.
-// - `SplitFlapCell` owns the animation: when `value` changes it flips (optionally through every
-//   intermediate glyph of a `drum`, like a real board) and settles on the new value.
+// - `SplitFlapCell` owns the animation: when `value` changes it flips (optionally through the last
+//   few glyphs of a `drum` before the new one, like a real board) and settles on the new value.
 
 /// Glyph sequences printed on a unit's drum. A cell flips forward through the drum, wrapping around.
 public enum SplitFlapDrum {
@@ -27,20 +27,18 @@ public enum SplitFlapDrum {
     /// Blank then 0–9 (12 h hour tens, optional digits).
     public static let blankDigits: [String] = [" "] + digits
 
-    /// Every glyph from `from` to `to` walking forward through `drum` (both ends included).
-    /// Falls back to a direct single flip when either glyph is not on the drum.
-    public static func path(from: String, to: String, drum: [String]?) -> [String] {
+    /// The glyphs a unit shows turning from `from` to `to`, both included: forward through `drum`,
+    /// wrapping around, with at most `intermediates` glyphs in between. A longer walk keeps the
+    /// glyphs just before `to`, the ones that lead into it, and skips the others in its first flip.
+    /// A direct flip when either glyph is not on the drum.
+    public static func path(from: String, to: String, drum: [String]?, intermediates: Int = .max) -> [String] {
         guard from != to else { return [to] }
         guard let drum, let start = drum.firstIndex(of: from), let end = drum.firstIndex(of: to) else {
             return [from, to]
         }
-        var sequence = [from]
-        var index = start
-        while index != end {
-            index = (index + 1) % drum.count
-            sequence.append(drum[index])
-        }
-        return sequence
+        let distance = (end - start + drum.count) % drum.count
+        let first = distance - min(max(intermediates, 0), distance - 1)
+        return [from] + (first...distance).map { drum[(start + $0) % drum.count] }
     }
 }
 
@@ -55,8 +53,13 @@ public struct FlipAnimationStyle: Equatable, Sendable {
 
     /// Seconds for one glyph-to-glyph flip (both halves).
     public var stepDuration: Double
-    /// Seconds for the last flip of a sequence (lets a long drum run settle a bit slower).
+    /// Seconds for the last flip of a sequence (lets a drum walk settle a bit slower), and for a
+    /// single flip.
     public var finalStepDuration: Double
+    /// Most glyphs a unit turns through between the old glyph and the new one (see
+    /// `SplitFlapDrum.path`). A real unit walks its whole drum; cut short, a change of a whole
+    /// board is over in under two seconds instead of keeping hundreds of units turning for four.
+    public var maximumIntermediates: Int
     public var curve: Curve
     /// Rebound in degrees when the flap lands (0 = none).
     public var bounce: Double
@@ -64,14 +67,16 @@ public struct FlipAnimationStyle: Equatable, Sendable {
     public var perspective: CGFloat
     /// Maximum darkening (0…1) of the moving flap and of the half it falls onto.
     public var shading: Double
-    /// Most times a second a flipping unit is redrawn (nil = at every display refresh). This limits
-    /// the unit's own redraws, not the frames its hosting view processes: on a 60 Hz display it was
-    /// not measured to save any CPU. Measure on a 120 Hz display before relying on it for energy.
+    /// Most times a second a flipping unit is redrawn (nil = at every display refresh): it only
+    /// matters on displays faster than this. It limits the unit's own redraws, not the frames its
+    /// hosting view processes, and its effect on a 120 Hz display was never measured: measure it
+    /// there before relying on it for energy.
     public var maximumFrameRate: Double?
 
     public init(
         stepDuration: Double,
         finalStepDuration: Double? = nil,
+        maximumIntermediates: Int = 4,
         curve: Curve = .linear,
         bounce: Double = 0,
         perspective: CGFloat = 0.5,
@@ -80,6 +85,7 @@ public struct FlipAnimationStyle: Equatable, Sendable {
     ) {
         self.stepDuration = stepDuration
         self.finalStepDuration = finalStepDuration ?? stepDuration
+        self.maximumIntermediates = maximumIntermediates
         self.curve = curve
         self.bounce = bounce
         self.perspective = perspective
@@ -94,9 +100,10 @@ public struct FlipAnimationStyle: Equatable, Sendable {
         maximumFrameRate: 60
     )
 
-    /// Large cards of a mechanical flip clock.
+    /// Large cards of a mechanical flip clock. Redrawn at most 60 times a second like the board
+    /// units, so a faster display does not redraw a big card more often than a 60 Hz one.
     public static let card = FlipAnimationStyle(
-        stepDuration: 0.55, curve: .gravity, bounce: 9, perspective: 0.32, shading: 0.5
+        stepDuration: 0.55, curve: .gravity, bounce: 9, perspective: 0.32, shading: 0.5, maximumFrameRate: 60
     )
 
     /// Flap angle in degrees for a flip at `progress`: 0 = upper half upright (old glyph showing),
@@ -167,20 +174,23 @@ public struct SplitFlapFrame<Face: View>: View {
         let theta = style.angle(at: progress)
         let upperFalling = theta < 90
         let half = max((size.height - hingeGap) / 2, 0)
+        // Both moving halves stay in the view tree, the one not moving edge-on and hidden: inserting
+        // and removing them at every half flip made a flipping unit about a quarter more expensive.
+        let falling = min(theta, 90)
+        let landing = max(180 - max(theta, 90), 0)
 
         return VStack(spacing: hingeGap) {
             ZStack {
                 // Behind: the new glyph's upper half, uncovered as the flap falls.
                 halfCard(to, upper: true, height: half)
-                if upperFalling {
-                    // The old glyph's upper half, rotating forward/down around the hinge (its bottom edge).
-                    halfCard(from, upper: true, height: half)
-                        .shaded(style.shading * theta / 90)
-                        .rotation3DEffect(
-                            .degrees(-theta), axis: (x: 1, y: 0, z: 0),
-                            anchor: .bottom, perspective: style.perspective
-                        )
-                }
+                // The old glyph's upper half, rotating forward/down around the hinge (its bottom edge).
+                halfCard(from, upper: true, height: half)
+                    .shaded(style.shading * falling / 90)
+                    .rotation3DEffect(
+                        .degrees(-falling), axis: (x: 1, y: 0, z: 0),
+                        anchor: .bottom, perspective: style.perspective
+                    )
+                    .opacity(upperFalling ? 1 : 0)
             }
             .zIndex(upperFalling ? 1 : 0)
 
@@ -188,15 +198,14 @@ public struct SplitFlapFrame<Face: View>: View {
                 // Behind: the old glyph's lower half, covered when the flap lands.
                 halfCard(from, upper: false, height: half)
                     .shaded(upperFalling ? 0 : style.shading * 0.6 * min((theta - 90) / 90, 1))
-                if !upperFalling {
-                    // The flap, now showing the new glyph's lower half, landing around the hinge (its top edge).
-                    halfCard(to, upper: false, height: half)
-                        .shaded(style.shading * max(180 - theta, 0) / 90)
-                        .rotation3DEffect(
-                            .degrees(180 - theta), axis: (x: 1, y: 0, z: 0),
-                            anchor: .top, perspective: style.perspective
-                        )
-                }
+                // The flap, now showing the new glyph's lower half, landing around the hinge (its top edge).
+                halfCard(to, upper: false, height: half)
+                    .shaded(style.shading * landing / 90)
+                    .rotation3DEffect(
+                        .degrees(landing), axis: (x: 1, y: 0, z: 0),
+                        anchor: .top, perspective: style.perspective
+                    )
+                    .opacity(upperFalling ? 0 : 1)
             }
             .zIndex(upperFalling ? 0 : 1)
         }
@@ -248,6 +257,10 @@ private struct HingeSlit: Shape {
 ///
 /// Identity matters: keep a cell at a stable position in the view tree (e.g. `ForEach` over column
 /// indices, not over characters) so it flips in place instead of being recreated.
+///
+/// A unit only draws frames while it turns: waiting for its `delay` it shows the glyph it is about
+/// to leave, drawn once. Saving energy (`ticMacEnergySaving`) it turns straight to the new glyph in
+/// one flip, and it appears without flipping.
 public struct SplitFlapCell<Face: View>: View {
     private let value: String
     private let size: CGSize
@@ -259,19 +272,22 @@ public struct SplitFlapCell<Face: View>: View {
     private let face: (String) -> Face
 
     @Environment(\.ticMacAnimationsEnabled) private var animationsEnabled
+    @Environment(\.ticMacEnergySaving) private var energySaving
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var sequence: [String] = []
-    @State private var startDate = Date.distantPast
-    @State private var isAnimating = false
-    @State private var generation = 0
+    /// The change being shown, from the change of `value` until the unit rests on it.
+    @State private var run: SplitFlapRun?
+    /// Whether the run's delay is over: only then is the unit redrawn at every display refresh.
+    @State private var isFlipping = false
+    /// Starts the run's flips when its delay is over, then ends the run.
+    @State private var timer: Task<Void, Never>?
 
     /// - Parameters:
     ///   - value: glyph to display (usually one character; any short string works).
     ///   - size: size of the whole unit.
-    ///   - drum: if set, the unit flips through every intermediate glyph of this drum.
+    ///   - drum: if set, the unit flips through the glyphs of this drum that lead to the new one.
     ///   - delay: seconds to wait before flipping (stagger units so a row ripples, like a real board).
-    ///   - appearFrom: if set, the unit flips from this glyph to `value` when it first appears.
+    ///   - appearFrom: if set, the unit flips once from this glyph to `value` when it first appears.
     ///   - face: draws a complete card for a glyph (see `SplitFlapFrame`).
     public init(
         _ value: String,
@@ -297,27 +313,31 @@ public struct SplitFlapCell<Face: View>: View {
         content
             .frame(width: size.width, height: size.height)
             .onChange(of: value) { oldValue, newValue in
-                let current = isAnimating ? position(at: Date()).settledGlyph : oldValue
-                begin(from: current, to: newValue)
+                begin(from: run?.position(at: Date()).settledGlyph ?? oldValue, to: newValue, drum: drum)
             }
             .onChange(of: animationsEnabled) { _, enabled in
-                // Turned off mid-flip (the face was paused): the unit rests on its final glyph.
+                // Turned off mid-change (the face was paused): the unit rests on its final glyph.
                 if !enabled { settle() }
             }
             .onAppear {
-                if let appearFrom, appearFrom != value { begin(from: appearFrom, to: value) }
+                // A single flip, not a drum walk.
+                if let appearFrom, !energySaving { begin(from: appearFrom, to: value, drum: nil) }
             }
+            .onDisappear { settle() }
     }
 
-    @ViewBuilder
+    // One timeline for the unit's whole life, paused while the unit rests or waits, so starting and
+    // ending a flip only change what its frame shows, not the views that draw it.
     private var content: some View {
-        if isAnimating, animationsEnabled, sequence.count >= 2 {
-            TimelineView(.animation(minimumInterval: style.maximumFrameRate.map { 1 / $0 })) { timeline in
-                let pos = position(at: timeline.date)
-                frame(from: pos.from, to: pos.to, progress: pos.progress)
-            }
-        } else {
-            frame(from: value, to: value, progress: 1)
+        let isTurning = animationsEnabled && isFlipping
+        let schedule = AnimationTimelineSchedule(
+            minimumInterval: style.maximumFrameRate.map { 1 / $0 }, paused: !isTurning
+        )
+        return TimelineView(schedule) { timeline in
+            let position = isTurning ? run?.position(at: timeline.date) : nil
+            // At rest, or waiting for its delay on the glyph it is about to leave.
+            let glyph = animationsEnabled ? (run?.sequence[0] ?? value) : value
+            frame(from: position?.from ?? glyph, to: position?.to ?? glyph, progress: position?.progress ?? 1)
         }
     }
 
@@ -328,42 +348,59 @@ public struct SplitFlapCell<Face: View>: View {
         )
     }
 
-    private func begin(from: String, to: String) {
+    private func begin(from: String, to: String, drum: [String]?) {
         settle()
         guard animationsEnabled, !reduceMotion, from != to else { return }
-        let path = SplitFlapDrum.path(from: from, to: to, drum: drum)
-        guard path.count >= 2 else { return }
-        sequence = path
-        startDate = Date()
-        isAnimating = true
-        let token = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + totalDuration(steps: path.count - 1) + 0.05) {
-            if generation == token { isAnimating = false }
+        let sequence = SplitFlapDrum.path(
+            from: from, to: to, drum: energySaving ? nil : drum, intermediates: style.maximumIntermediates
+        )
+        let run = SplitFlapRun(sequence: sequence, start: Date().addingTimeInterval(delay), style: style)
+        self.run = run
+        isFlipping = delay <= 0
+        timer = Task {
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                isFlipping = true
+            }
+            try? await Task.sleep(for: .seconds(run.duration))
+            guard !Task.isCancelled else { return }
+            settle()
         }
     }
 
-    /// Ends any flip: the unit shows `value`.
+    /// Ends any change at once: the unit rests on `value`.
     private func settle() {
-        generation &+= 1
-        isAnimating = false
+        timer?.cancel()
+        timer = nil
+        run = nil
+        isFlipping = false
+    }
+}
+
+/// A change of a unit's glyph: the glyphs it turns through and when its first flip starts.
+struct SplitFlapRun {
+    /// At least two glyphs: the one the unit leaves and the one it settles on.
+    let sequence: [String]
+    let start: Date
+    let style: FlipAnimationStyle
+
+    /// Seconds from the start of the first flip to the end of the last.
+    var duration: Double {
+        Double(max(sequence.count - 2, 0)) * style.stepDuration + style.finalStepDuration
     }
 
-    private func totalDuration(steps: Int) -> Double {
-        delay + Double(max(steps - 1, 0)) * style.stepDuration + style.finalStepDuration
-    }
-
-    private struct Position {
+    struct Position {
         var from: String
         var to: String
         var progress: Double
-        /// The glyph a re-targeted flip should start from.
+        /// The glyph a re-targeted run should start from.
         var settledGlyph: String
     }
 
-    private func position(at date: Date) -> Position {
-        guard sequence.count >= 2 else { return Position(from: value, to: value, progress: 1, settledGlyph: value) }
+    func position(at date: Date) -> Position {
         let steps = sequence.count - 1
-        var t = date.timeIntervalSince(startDate) - delay
+        var t = date.timeIntervalSince(start)
         if t <= 0 {
             return Position(from: sequence[0], to: sequence[0], progress: 1, settledGlyph: sequence[0])
         }

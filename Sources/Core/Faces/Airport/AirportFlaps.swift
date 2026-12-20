@@ -94,23 +94,47 @@ struct AirportFlap: View, Equatable {
     let drum: AirportDrum
     let style: FlipAnimationStyle
     let delay: Double
+    /// Whether the unit flips in from blank when the face appears.
+    var flipsIn = false
 
     var body: some View {
         SplitFlapCell(
             glyph, size: metrics.size, drum: drum.glyphs, hingeGap: metrics.hingeGap,
-            style: style, delay: delay, appearFrom: " "
+            style: style, delay: delay, appearFrom: flipsIn ? " " : nil
         ) { glyph in
             AirportFlapCard(glyph: glyph, metrics: metrics)
         }
     }
 }
 
-enum AirportRipple {
-    /// Seconds before a unit starts flipping: a sweep left to right and top to bottom plus a little
-    /// fixed jitter, so changes ripple across the board like on a real one.
-    static func delay(row: Int, position: Int) -> Double {
-        let jitter = Double((row &* 92_821 ^ position &* 68_917) & 0xFF) / 255
-        return Double(position) * 0.018 + Double(row) * 0.05 + jitter * 0.05
+/// When the units of the board start flipping after a change: a sweep left to right, across both
+/// panels of an ultrawide board, and top to bottom, plus a little fixed jitter, so changes ripple
+/// across the board like on a real one. The sweep takes as long on any board, so even a change of
+/// the whole board is over in under two seconds whatever the screen.
+struct AirportRipple: Equatable {
+    /// Rows of a panel.
+    let rows: Int
+    /// Grid positions of a row.
+    let positions: Int
+    let panels: Int
+
+    private static let across = 0.9
+    private static let down = 0.35
+    private static let jitter = 0.05
+
+    /// Seconds before the unit at grid `position` of departure row `index` starts flipping (the
+    /// rows of the left panel come first, as in `AirportLayout.rowOrigin`).
+    func delay(row index: Int, position: Int) -> Double {
+        let rows = max(self.rows, 1)
+        let panel = min(index / rows, panels - 1)
+        let row = index - panel * rows
+        let stride = positions + AirportLayout.panelGap
+        let column = panel * stride + position
+        let columns = panels * stride - AirportLayout.panelGap
+        let jitter = Double((row &* 92_821 ^ column &* 68_917) & 0xFF) / 255
+        return Self.across * Double(column) / Double(max(columns - 1, 1))
+            + Self.down * Double(row) / Double(max(rows - 1, 1))
+            + Self.jitter * jitter
     }
 }
 
@@ -119,6 +143,7 @@ struct AirportDepartureRow: View, Equatable {
     let glyphs: [String]
     let lamp: AirportLamp
     let geometry: AirportRowGeometry
+    let ripple: AirportRipple
     let index: Int
 
     var body: some View {
@@ -130,14 +155,14 @@ struct AirportDepartureRow: View, Equatable {
                     metrics: geometry.flap,
                     drum: .board,
                     style: .board,
-                    delay: AirportRipple.delay(row: index, position: position)
+                    delay: ripple.delay(row: index, position: position)
                 )
                 .equatable()
                 .offset(x: CGFloat(position) * geometry.pitch)
             }
             AirportRowLamp(
                 lamp: lamp, diameter: geometry.lampDiameter,
-                delay: AirportRipple.delay(row: index, position: geometry.lampPosition)
+                delay: ripple.delay(row: index, position: geometry.lampPosition)
             )
             .offset(
                 x: CGFloat(geometry.lampPosition) * geometry.pitch + (geometry.flap.size.width - geometry.lampDiameter) / 2,
@@ -152,13 +177,14 @@ struct AirportDepartureRow: View, Equatable {
 struct AirportDateFlaps: View, Equatable {
     let glyphs: [String]
     let geometry: AirportRowGeometry
+    let ripple: AirportRipple
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(glyphs.indices, id: \.self) { index in
                 AirportFlap(
                     glyph: glyphs[index], metrics: geometry.flap, drum: .board, style: .board,
-                    delay: AirportRipple.delay(row: 0, position: index)
+                    delay: ripple.delay(row: 0, position: index)
                 )
                 .equatable()
                 .offset(x: CGFloat(index) * geometry.pitch)
@@ -167,7 +193,9 @@ struct AirportDateFlaps: View, Equatable {
     }
 }
 
-/// The time on big yellow flaps, with painted colons and, in 12 h mode, a small AM/PM flap.
+/// The time on big yellow flaps, with painted colons and, in 12 h mode, a small AM/PM flap. When the
+/// face appears the board is there at once and only these few units flip in: hundreds of board
+/// units flipping in kept a core busy for a second.
 struct AirportClock: View, Equatable {
     let digits: [String]
     let meridiem: String?
@@ -180,7 +208,8 @@ struct AirportClock: View, Equatable {
                 AirportFlap(
                     glyph: digits[index], metrics: geometry.flap, drum: drum(at: index), style: .airportClock,
                     // Right to left, like a carry: the hour follows the minutes it rolls over from.
-                    delay: Double(digits.count - 1 - index) * 0.07
+                    delay: Double(digits.count - 1 - index) * 0.07,
+                    flipsIn: true
                 )
                 .equatable()
                 .overlay {
@@ -193,7 +222,7 @@ struct AirportClock: View, Equatable {
                     .offset(x: geometry.colonX(after: pair), y: geometry.origin.y)
             }
             if let meridiem, let metrics = geometry.meridiem {
-                AirportFlap(glyph: meridiem, metrics: metrics, drum: .meridiem, style: .board, delay: 0.3)
+                AirportFlap(glyph: meridiem, metrics: metrics, drum: .meridiem, style: .board, delay: 0.3, flipsIn: true)
                     .equatable()
                     .offset(x: geometry.meridiemOrigin.x, y: geometry.meridiemOrigin.y)
             }
@@ -245,9 +274,9 @@ struct AirportColon: View {
     }
 }
 
-/// A row's status lamp, wired into the ripple like the flaps: after a change (and, dark, when the
-/// board appears) it keeps its old state until the ripple reaches it, then switches at once, as a
-/// lamp does, while the remark next to it turns.
+/// A row's status lamp, wired into the ripple like the flaps: after a change it keeps its old state
+/// until the ripple reaches it, then switches at once, as a lamp does, while the remark next to it
+/// turns.
 struct AirportRowLamp: View {
     let lamp: AirportLamp
     let diameter: CGFloat
@@ -257,33 +286,34 @@ struct AirportRowLamp: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var held: AirportLamp?
-    @State private var generation = 0
+    @State private var timer: Task<Void, Never>?
 
     var body: some View {
         AirportLampView(lamp: held ?? lamp, diameter: diameter)
-            .onAppear { hold(.off) }
             .onChange(of: lamp) { oldValue, _ in hold(held ?? oldValue) }
             .onChange(of: animationsEnabled) { _, enabled in
                 // Turned off while the ripple runs (the face was paused): show the lamp now.
                 if !enabled { release() }
             }
+            .onDisappear { release() }
     }
 
-    /// Shows `state` instead of the current lamp until the ripple reaches the lamp. A dispatch timer
-    /// rather than an animation, so it also completes while no frames are being drawn.
+    /// Shows `state` instead of the current lamp until the ripple reaches the lamp. A timer rather
+    /// than an animation: the lamp draws nothing while it waits.
     private func hold(_ state: AirportLamp) {
         release()
         guard animationsEnabled, !reduceMotion, state != lamp else { return }
         held = state
-        let token = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            if generation == token { held = nil }
+        timer = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            if !Task.isCancelled { release() }
         }
     }
 
     /// Shows the current lamp, ending any hold.
     private func release() {
-        generation &+= 1
+        timer?.cancel()
+        timer = nil
         held = nil
     }
 }

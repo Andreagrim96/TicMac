@@ -2,12 +2,14 @@ import AppKit
 import SwiftUI
 
 /// A live clock face for AppKit: the wallpaper windows and the screen saver show their face
-/// through it. It fills its bounds, under the menu bar and the notch too.
+/// through it. It fills its bounds, under the menu bar and the notch too, and follows
+/// `EnergySaving.shared` like every live `ClockFaceView`.
 ///
-/// A face whose clock changes more often than the rest of it (the airport board: departures once
-/// a minute, the clock up to every second) is drawn in two sibling hosting views, the clock above
-/// the board. Every frame of a flip makes its hosting view process everything that view holds, so
-/// in one view the clock's flips would reprocess the hundreds of units of the board at every frame.
+/// A face whose clock changes more often than the rest of it (the airport and station boards:
+/// departures once a minute, the clock up to every second) is drawn in two sibling hosting views,
+/// the clock above the board. Every frame of a flip makes its hosting view process everything that
+/// view holds, so in one view the clock's flips would reprocess the hundreds of units of the board
+/// at every frame, and every tick of the clock would rebuild the whole board.
 /// Other faces take a single hosting view.
 @MainActor
 public final class ClockFaceHostView: NSView {
@@ -37,6 +39,14 @@ public final class ClockFaceHostView: NSView {
     public var isPaused: Bool {
         get { state.isPaused }
         set { if newValue != state.isPaused { state.isPaused = newValue } }
+    }
+
+    /// The size the face is laid out at and then scaled to fit the view, as the gallery's preview
+    /// shows a whole screen's face in a smaller view; nil lays it out at the view's own size.
+    /// Scaling the view from AppKit instead would make SwiftUI cut its drawings to the unscaled size.
+    public var layoutSize: CGSize? {
+        get { state.layoutSize }
+        set { if newValue != state.layoutSize { state.layoutSize = newValue } }
     }
 
     private let state: ClockFaceHostState
@@ -71,6 +81,7 @@ public final class ClockFaceHostView: NSView {
 final class ClockFaceHostState: ObservableObject {
     @Published var settings: ClockSettings
     @Published var isPaused = false
+    @Published var layoutSize: CGSize?
 
     init(settings: ClockSettings) {
         self.settings = settings
@@ -85,8 +96,15 @@ private struct ClockFaceLayerView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            ClockFaceView(settings: state.settings, part: part)
+            let face = ClockFaceView(settings: state.settings, part: part)
                 .environment(\.ticMacIsThumbnail, thumbnail.applies(to: proxy.size))
+            if let size = state.layoutSize {
+                face.frame(width: size.width, height: size.height)
+                    .scaleEffect(min(proxy.size.width / size.width, proxy.size.height / size.height))
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+            } else {
+                face
+            }
         }
         .environment(\.ticMacIsPaused, state.isPaused)
         .ignoresSafeArea()

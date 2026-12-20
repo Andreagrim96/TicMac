@@ -226,6 +226,11 @@ struct AirportLayout: Equatable {
     /// Departures on the board: each panel lists its rows top to bottom, the left panel first.
     var rowCount: Int { rowTops.count * panelX.count }
 
+    /// When each unit of the board starts flipping after a change.
+    var ripple: AirportRipple {
+        AirportRipple(rows: rowTops.count, positions: row.gridCount, panels: panelX.count)
+    }
+
     /// Top-left corner of departure row `index`.
     func rowOrigin(_ index: Int) -> CGPoint {
         let perPanel = max(rowTops.count, 1)

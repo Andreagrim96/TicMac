@@ -14,6 +14,7 @@ Per ogni quadrante puoi scegliere il formato 24 o 12 ore e se mostrare i secondi
 
 - **Sfondo della scrivania.** macOS non offre un’API per gli sfondi animati. TicMac mette su ogni schermo una finestra senza bordi al livello della scrivania: sotto le icone, su tutte le scrivanie (Spaces) e trasparente ai clic. Quando nessuno può vederlo (schermo bloccato, salvaschermo in funzione, schermo in standby, app a tutto schermo), lo sfondo si mette in pausa per risparmiare energia e riparte all’ora giusta appena torna visibile.
 - **Schermata di blocco.** macOS non permette alle app di disegnare sulla schermata di blocco. Per questo TicMac include un salvaschermo, TicMac.saver, che mostra lo stesso quadrante. Se il Mac chiede la password subito dopo l’avvio del salvaschermo, quando si blocca mostra l’orologio.
+- **Risparmio energetico.** Quando la modalità di basso consumo è attiva, o il Mac è molto caldo, i quadranti si animano meno e la galleria lo segnala; le opzioni scelte non cambiano.
 
 Il salvaschermo usa le impostazioni scelte nell’app, salvate in `~/Library/Application Support/TicMac/settings.json`.
 
@@ -30,7 +31,7 @@ macOS 14 Sonoma o successivo, su Mac con Apple silicon o Intel.
 
 TicMac vive nella barra dei menu (icona a orologio), senza icona nel Dock. Al primo avvio si apre la sua finestra, la galleria; in seguito la riapri dal menu con **Apri TicMac…**.
 
-- **Galleria**: l’anteprima dal vivo del quadrante scelto, tutti i quadranti tra cui scegliere e le opzioni **Formato 24 ore**, **Mostra i secondi**, **Mostra la data** e, per Retrò, **Tema**. Le modifiche valgono subito per lo sfondo e per il salvaschermo.
+- **Galleria**: l’anteprima dal vivo del quadrante scelto, tutti i quadranti tra cui scegliere, in miniature ferme, e le opzioni **Formato 24 ore**, **Mostra i secondi**, **Mostra la data** e, per Retrò, **Tema**. Le modifiche valgono subito per lo sfondo e per il salvaschermo.
 - **Menu**: i quadranti, **Sfondo scrivania**, **Avvia salvaschermo**, **Apri TicMac…** ed **Esci da TicMac**.
 - **Usa come sfondo della scrivania** (nel menu **Sfondo scrivania**): mette l’orologio sulla scrivania di ogni schermo.
 - **Usa come salvaschermo e blocco schermo**: **Installa…** copia il salvaschermo in `~/Library/Screen Savers`, apre Impostazioni di Sistema e spiega cosa scegliere (vedi sotto). Se il salvaschermo è già installato, il pulsante diventa **Apri impostazioni…** e fa lo stesso senza copiarlo di nuovo. Impostazioni di Sistema si apre su **Sfondo** da macOS 26 e su **Salvaschermo** in macOS 14 e 15.
@@ -132,6 +133,7 @@ TicMac/
 │   │   ├── ClockText.swift          testi di ora e data in italiano
 │   │   ├── ClockFaceView.swift      vista che disegna il quadrante scelto e lo aggiorna
 │   │   ├── ClockFaceHostView.swift  vista AppKit del quadrante, per lo sfondo e il salvaschermo
+│   │   ├── EnergySaving.swift       risparmio energetico automatico (basso consumo, Mac molto caldo)
 │   │   ├── Engine/                  motore delle palette
 │   │   └── Faces/                   un quadrante per cartella: Airport, Station, Retro
 │   ├── App/          TicMac.app: barra dei menu, galleria, sfondo, salvaschermo, riga di comando
@@ -147,7 +149,7 @@ TicMac/
 2. Aggiungi il caso a `ClockFaceID` in `ClockSettings.swift`, con nome, sottotitolo e simbolo, e ai tre `switch` di `ClockFaceView.swift` (per `ClockFacePart.layers(of:)` di solito basta `[.whole]`).
 3. Il resto si adegua da solo: galleria, menu, `TicMac --snapshot --face <id>`, `dev-snapshots.sh` e `build.sh`, che compila tutti i file di `Sources/Core`.
 
-Un quadrante deve riempire qualsiasi formato, dalla miniatura al monitor ultrawide e allo schermo verticale, con l’ora al centro e nulla nel 5% superiore (barra dei menu e notch). Dipende solo da data e impostazioni e rispetta `ticMacAnimationsEnabled` (spento nelle immagini e mentre lo sfondo è in pausa: quando si spegne, un’animazione in corso deve fermarsi subito sul suo stato finale) e `ticMacIsThumbnail` (disegno semplificato). Resta acceso giorno e notte, quindi niente animazioni continue: si anima solo quando cambia l’ora. Deve funzionare anche dentro il salvaschermo: niente finestre AppKit, file o rete. Niente marchi o nomi di aziende reali. Controlla il risultato con `SKIP_DMG=1 scripts/build.sh && scripts/dev-snapshots.sh --face <id>`.
+Un quadrante deve riempire qualsiasi formato, dalla miniatura al monitor ultrawide e allo schermo verticale, con l’ora al centro e nulla nel 5% superiore (barra dei menu e notch). Dipende solo da data e impostazioni e rispetta `ticMacAnimationsEnabled` (spento nelle immagini e mentre lo sfondo è in pausa: quando si spegne, un’animazione in corso deve fermarsi subito sul suo stato finale), `ticMacIsThumbnail` (disegno semplificato) e `ticMacEnergySaving` (acceso con la modalità di basso consumo o con il Mac molto caldo: al massimo un flip breve per elemento che cambia, niente animazione d’apertura né animazioni decorative e, senza secondi, un solo aggiornamento al minuto; nelle immagini è sempre spento). Per vedere il risparmio energetico non cambiare le impostazioni del Mac: in un programma di prova imposta `EnergySaving.shared.simulatedState = true`. Resta acceso giorno e notte, quindi niente animazioni continue: si anima solo quando cambia l’ora. Deve funzionare anche dentro il salvaschermo: niente finestre AppKit, file o rete. Niente marchi o nomi di aziende reali. Controlla il risultato con `SKIP_DMG=1 scripts/build.sh && scripts/dev-snapshots.sh --face <id>`.
 
 ## Sicurezza
 

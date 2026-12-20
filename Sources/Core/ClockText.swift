@@ -68,12 +68,44 @@ public enum ClockText {
             .uppercased(with: italian)
     }
 
+    private static let formatters = DateFormatterCache(locale: italian)
+
     private static func format(_ date: Date, _ template: String) -> String {
-        let f = DateFormatter()
-        f.locale = italian
-        f.timeZone = .current
-        f.dateFormat = template
-        return f.string(from: date)
+        formatters.string(from: date, format: template)
+    }
+}
+
+/// Date formatters are costly to make (about 90 µs each), so one per format is kept. Every call
+/// compares the current time zone with theirs and makes them again when the system's zone (or the
+/// process's default) has changed, so they need no notification; their locale, and with it their
+/// calendar, is fixed. The lock lets any thread call.
+private final class DateFormatterCache: @unchecked Sendable {
+    private let locale: Locale
+    private let lock = NSLock()
+    private var timeZone = TimeZone.current
+    private var formatters: [String: DateFormatter] = [:]
+
+    init(locale: Locale) {
+        self.locale = locale
+    }
+
+    func string(from date: Date, format: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let zone = TimeZone.current
+        if zone != timeZone {
+            timeZone = zone
+            formatters.removeAll()
+        }
+        if let formatter = formatters[format] {
+            return formatter.string(from: date)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = zone
+        formatter.dateFormat = format
+        formatters[format] = formatter
+        return formatter.string(from: date)
     }
 }
 
