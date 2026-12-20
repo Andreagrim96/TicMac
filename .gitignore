@@ -1,0 +1,15 @@
+# Build products (scripts/build.sh)
+build/
+dist/
+*.dmg
+
+# Swift Package Manager / Xcode
+.build/
+.swiftpm/
+xcuserdata/
+
+# Editor settings
+.vscode/
+
+# macOS
+.DS_Store
